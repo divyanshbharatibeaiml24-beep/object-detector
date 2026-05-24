@@ -13,21 +13,22 @@ import asyncio
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
-import torch
-from safetensors.torch import load_file
+from fastapi.responses import JSONResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
 from ultralytics import YOLO
 
 # ============ CONFIGURATION ============
-# Use relative path - most reliable
-MODEL_PATH = Path(__file__).parent / "model.safetensors"
-print(f"Looking for model at: {MODEL_PATH}")
-print(f"Model exists: {MODEL_PATH.exists()}")
+BASE_DIR = Path(__file__).parent
+FRONTEND_DIR = BASE_DIR.parent / "frontend"
+CUSTOM_MODEL_PATH = BASE_DIR / "model.safetensors"
+FALLBACK_MODEL_PATH = BASE_DIR / "yolov8n.pt"
 
-if not MODEL_PATH.exists():
-    print("ERROR: model.safetensors not found!")
-    print("Please place your model file in the same directory as this script.")
-    print(f"Expected at: {MODEL_PATH}")
+print(f"Looking for model at: {CUSTOM_MODEL_PATH}")
+print(f"Model exists: {CUSTOM_MODEL_PATH.exists()}")
+
+if not FALLBACK_MODEL_PATH.exists():
+    print("ERROR: yolov8n.pt fallback not found!")
+    print(f"Expected at: {FALLBACK_MODEL_PATH}")
     exit(1)
 
 # ============ FASTAPI APP ============
@@ -36,6 +37,9 @@ app = FastAPI(
     description="Real-time object detection with YOLOv8",
     version="1.0.0"
 )
+
+if FRONTEND_DIR.exists():
+    app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
 
 # Enable CORS for frontend
 app.add_middleware(
@@ -51,6 +55,7 @@ class YOLODetector:
     def __init__(self, model_path: Path):
         self.model_path = model_path
         self.model = None
+        self.loaded_model_path = None
         self.class_names = self.get_coco_classes()
         self.load_model()
     
@@ -72,26 +77,22 @@ class YOLODetector:
         ]
     
     def load_model(self):
-        """Load YOLOv8 model from .safetensors file"""
+        """Load a supported YOLO model or fall back to the bundled baseline."""
         try:
             print(f"Loading model from: {self.model_path}")
-            
-            # Method 1: Try direct load
-            try:
+
+            if self.model_path.suffix.lower() != ".pt":
+                print(
+                    f"Model format '{self.model_path.suffix}' is not supported by Ultralytics. "
+                    f"Using fallback model: {FALLBACK_MODEL_PATH.name}"
+                )
+                self.model = YOLO(str(FALLBACK_MODEL_PATH))
+                self.loaded_model_path = FALLBACK_MODEL_PATH
+                print(f"Model loaded from fallback: {self.loaded_model_path}")
+            else:
                 self.model = YOLO(str(self.model_path))
+                self.loaded_model_path = self.model_path
                 print("Model loaded directly")
-            except:
-                # Method 2: Convert to .pt first
-                print("Converting safetensors to PyTorch format...")
-                pt_path = self.model_path.with_suffix('.pt')
-                
-                if not pt_path.exists():
-                    weights = load_file(str(self.model_path))
-                    torch.save(weights, pt_path)
-                    print(f"Saved as: {pt_path}")
-                
-                self.model = YOLO(str(pt_path))
-                print("Model loaded via conversion")
             
             # Quick test
             test_img = np.zeros((100, 100, 3), dtype=np.uint8)
@@ -100,8 +101,9 @@ class YOLODetector:
             
         except Exception as e:
             print(f"Model loading error: {e}")
-            print("Using default YOLOv8n as fallback...")
-            self.model = YOLO('yolov8n.pt')
+            print(f"Using default YOLOv8n as fallback: {FALLBACK_MODEL_PATH}")
+            self.model = YOLO(str(FALLBACK_MODEL_PATH))
+            self.loaded_model_path = FALLBACK_MODEL_PATH
             self.class_names = self.model.names
     
     def detect(self, image: np.ndarray, confidence: float = 0.5):
@@ -134,7 +136,7 @@ class YOLODetector:
             return [], None
 
 # Initialize detector
-detector = YOLODetector(MODEL_PATH)
+detector = YOLODetector(CUSTOM_MODEL_PATH)
 
 # ============ WEBSOCKET MANAGER ============
 class ConnectionManager:
@@ -171,10 +173,15 @@ def decode_image(base64_str: str) -> np.ndarray:
 # ============ API ROUTES ============
 @app.get("/")
 async def root():
+    index_path = FRONTEND_DIR / "index.html"
+    if index_path.exists():
+        return FileResponse(index_path)
+
     return {
         "status": "running",
         "service": "YOLOv8 Live Detection",
-        "model": MODEL_PATH.name,
+        "configured_model": CUSTOM_MODEL_PATH.name,
+        "loaded_model": detector.loaded_model_path.name if detector.loaded_model_path else None,
         "model_loaded": detector.model is not None
     }
 
@@ -231,7 +238,8 @@ if __name__ == "__main__":
     print("\n" + "="*50)
     print("YOLOv8 Live Detection Backend")
     print("="*50)
-    print(f"Model: {MODEL_PATH.name}")
+    print(f"Configured model: {CUSTOM_MODEL_PATH.name}")
+    print(f"Loaded model: {detector.loaded_model_path.name if detector.loaded_model_path else 'unknown'}")
     print(f"Status: {'Loaded' if detector.model else 'Failed'}")
     print(f"WebSocket: ws://localhost:8000/ws/detect")
     print(f"HTTP: http://localhost:8000")

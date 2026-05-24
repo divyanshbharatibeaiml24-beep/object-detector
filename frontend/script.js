@@ -251,8 +251,9 @@ class YOLODetectionApp {
     }
     
     connectWebSocket() {
-        const backendUrl = 'ws://localhost:8000';
-        this.ws = new WebSocket(`${backendUrl}/ws/detect`);
+        const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const backendHost = window.location.host || 'localhost:8000';
+        this.ws = new WebSocket(`${wsProtocol}//${backendHost}/ws/detect`);
         
         this.ws.onopen = () => {
             this.log('Connected to backend server', 'success');
